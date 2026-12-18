@@ -1,0 +1,43 @@
+From: Peknight <JKpeknight@gmail.com>
+Subject: [PATCH] server: destroy owned windows on other threads when a window is freed
+
+When a thread exits or is terminated, the server frees all windows owned by
+that thread.  free_window_handle() handles child windows, including those on
+other threads, but does not look for windows owned by the window being freed.
+An owned popup created by another thread therefore survives with a dangling
+owner handle and remains mapped on screen.
+
+Scan the window list for windows owned by the freed window and ask their
+thread to destroy them with WM_WINE_DESTROYWINDOW.  Clear the server-side
+owner first so the freed handle cannot be reused as a stale owner.
+
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -2196,6 +2196,8 @@
+ void free_window_handle( struct window *win )
+ {
+     struct window *child, *next;
++    user_handle_t handle = 0;
++    struct window *owned;
+ 
+     assert( win->handle );
+ 
+@@ -2238,6 +2240,17 @@
+             send_notify_message( child->handle, WM_WINE_DESTROYWINDOW, 0, 0 );
+     }
+ 
++    /* Windows owned by this window on another thread must be destroyed too.
++     * The owning thread is going away, so ask the other thread to destroy its
++     * window instead of leaving it visible with a dangling owner handle. */
++    while ((owned = next_user_handle( &handle, NTUSER_OBJ_WINDOW )))
++    {
++        if (owned == win || owned->owner != win->handle) continue;
++        if (!owned->thread || !win->thread || owned->thread == win->thread) continue;
++        owned->owner = 0;
++        send_notify_message( owned->handle, WM_WINE_DESTROYWINDOW, 0, 0 );
++    }
++
+     /* reset global window pointers, if the corresponding window is destroyed */
+     if (win == win->desktop->shell_window) win->desktop->shell_window = NULL;
+     if (win == win->desktop->shell_listview) win->desktop->shell_listview = NULL;

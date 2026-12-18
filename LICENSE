@@ -1,9 +1,11 @@
-wine-fix bundles three binaries built from Wine 11.22 sources, each with a small
+wine-fix bundles five binaries built from Wine 11.23 sources, each with a small
 patch of its own (see PATCHES.md):
 
   winex11-xim-spot.so             from dlls/winex11.drv
   imm32-no-ime-ui-window.dll      from dlls/imm32
   explorer-systray-foreground.exe from programs/explorer
+  kernelbase-wecom-meet-sandbox.dll from dlls/kernelbase
+  wineserver-terminate-process-null from server/wineserver
 
 Wine is distributed under the GNU Lesser General Public License, version 2.1 or
 later. The patched sources stay under the same license, so the binaries, the

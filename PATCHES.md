@@ -1,6 +1,7 @@
 # 补丁说明
 
-三份产物都来自 Wine 11.22 源码，各自只改一处。重建方法统一见
+五份产物都来自 Wine 11.23 源码；wineserver 一份内含两处修复，其余各改一处。
+重建方法统一见
 [`build.sh`](build.sh)。
 
 ## 1. 输入法候选框跟随光标（winex11）
@@ -105,13 +106,110 @@ Esc 和点外面都关不掉它。
 产物带 `Wine builtin DLL` 标记，被 `explorer.exe=n` 按 native 加载时会以
 `c0000135` 起不来。`build.sh` 去掉这个标记重链一次。
 
-## 三份产物的落地路径
+## 4. 企业微信会议持续电流声（kernelbase）
+
+**产物**：`kernelbase-wecom-meet-sandbox.dll`（来自 `dlls/kernelbase`，32 位，
+替换 `<wine>/i386-windows/kernelbase.dll` 和 prefix 里的
+`drive_c/windows/syswow64/kernelbase.dll`）
+
+**现象**：企业微信的快速会议一进去就是持续的电流声、爆音，有人说话时更明显；
+会议画面本身正常。整机负载也跟着升高。
+
+**原因**：企微的会议宿主是单独的 32 位进程（`wwmapp.exe`，命令行带
+`--module=...\wemeet.dll`），它自带的 CEF 107 起 GPU 子进程时走 Chromium 的
+Windows 沙箱。这套沙箱在 wine 下建不起来，`tbs_core.log` 里每秒刷
+`GPU process launch failed: error_code=43`，Chromium 约每秒重试 12 次，
+会议宿主长期占用 60% 以上 CPU，音频线程被挤得填不满缓冲，于是持续爆音。
+
+主客户端（`WXWorkWeb.exe`）本来就带 `--disable-gpu-sandbox`，所以主界面、弹窗
+都正常，只有会议链路出问题。
+
+**改法**：`wine-kernelbase-wecom-meet-sandbox.patch` 在
+`dlls/kernelbase/process.c:create_process_params()` 里改写命令行——命令行同时
+含 `--module=` 和 `wemeet.dll`、且没有 `--disable-gpu-sandbox` 时追加这个开关。
+必须在这里改：CEF 在进程起来后就把自己的命令行缓存成 sandbox 策略，等应用层
+DLL 注入（比如 `SLWGA.dll`）再改已经晚了，实测无效。
+
+**验证**：会议宿主和它拉起的 GPU 子进程命令行都带
+`--disable-gpu-sandbox`；`tbs_core.log` 不再新增 `error_code=43`；会议宿主
+CPU 从 60%+ 掉到个位数；实际入会试听无爆音。
+
+**注意**：kernelbase 是所有 32 位进程的地基，产物只按编译时那个 wine 版本挂
+（版本不一致就跳过），也可以用 `WINE_FIX_DISABLE=kernelbase` 单独关掉。
+改动只对命令行里既有 `--module=` 又有 `wemeet.dll` 的进程生效，其它程序不受
+影响。
+
+## 5. 企业微信卡死（wineserver）
+
+**产物**：`wineserver-terminate-process-null`（来自 `server/wineserver`，替换
+`/usr/bin/wineserver`；与第 6 节共用同一份产物）
+
+**现象**：企业微信运行中突然整个卡死、窗口无响应，随后 wineserver 消失；
+wine 会打印 `wineserver crashed, please enable coredumps ...`。同一 prefix
+里的进程全部失联，托盘图标可能残留。
+
+**原因**：`server/process.c` 的 `req_terminate_process()` 在
+`terminate_process()` 返回后直接访问 `current->process`。企业微信融合会议的
+`wwmapp.exe` 会创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 job，子
+`wwmapp.exe` 调用 `TerminateProcess()` 终止父进程；父进程退出时最后一个 job
+句柄关闭，`terminate_job()` 以 `skip = NULL` 终止 job 内所有进程，包括正在
+处理这次请求的子进程线程。`kill_thread()` 把全局 `current` 清空，返回后解引用
+`current->process` 就触发 SIGSEGV。
+
+**改法**：`wine-wineserver-terminate-process-null.patch` 在
+`req_terminate_process()` 里对 `current` 判空；`call_req_handler()` 本身已经
+支持 `current == NULL`，请求可以正常收尾。
+
+**验证**：8 个历史 core 全部停在同一处，`current == 0`，目标进程都是
+`wwmapp.exe`，调用线程已 `TERMINATED`，调用进程的 job 带
+`KILL_ON_JOB_CLOSE`。最小 Win32 复现程序（父进程建 kill-on-close job 并把子
+进程放进 job，子进程 `TerminateProcess` 父进程）在原版 wineserver 上稳定触发
+`wineserver crashed`；换用补丁版后 wine 正常退出，wineserver 进程仍然存活。
+
+**注意**：wineserver 与客户端共用 server protocol，产物只按编译时那个 wine
+版本挂（版本不一致就跳过）；装完或升级后必须完全退出企业微信并重启它的
+wineserver 才会生效。也可以用 `WINE_FIX_DISABLE=wineserver` 单独关掉。
+
+## 6. 企业微信 @ 候选框白边残留（wineserver）
+
+**产物**：`wineserver-terminate-process-null`（来自 `server/wineserver`，替换
+`/usr/bin/wineserver`；与第 5 节共用同一份产物）
+
+**现象**：在企业微信输入框输入 `@` 弹出被 @ 候选框，选中候选或取消 @ 后，
+候选框本身消失了，但屏幕上留下候选框形状的白边；多次操作后白边会叠加残留。
+
+**原因**：候选框 `menu` 窗口和 DuiLib 画的 `PerryShadowWnd` 阴影窗口是
+owner/owned 关系。阴影窗口由主 UI 线程创建，`menu` 窗口在另一个线程创建；
+该线程退出或被终止时，wineserver 的 `destroy_thread_windows()` 会通过
+`free_window_handle()` 释放 `menu` 窗口，但 `free_window_handle()` 只处理
+children/unlinked 子窗口，不扫描 owned 窗口。于是 `menu` 的 HWND 已经被释放，
+阴影窗口却仍然 `IsWindowVisible=1`、`GW_OWNER` 指向失效句柄，X11 窗口也继续
+mapped，屏幕上就留下白边。
+
+**改法**：`wine-wineserver-destroy-owned-windows.patch` 在
+`server/window.c:free_window_handle()` 里扫描所有窗口，找到
+`owner == win->handle` 且属于其他线程的 owned 窗口：先清掉 server 侧 owner，
+再给该窗口所在线程发 `WM_WINE_DESTROYWINDOW`，让它走正常的
+`destroy_window()` 流程（包括 `pDestroyWindow()` 销毁 X11 窗口）。
+
+**验证**：最小复现程序在 worker 线程建 owner 窗口、主线程建 layered owned
+popup，worker 正常退出或 `TerminateThread`：原版 wineserver 下 owned 窗口仍
+`IsWindowVisible=1`、`GW_OWNER` 指向失效句柄、X11 窗口仍 mapped；换补丁版后
+owned 窗口 `IsWindow=0`、X11 窗口消失。同线程 `DestroyWindow()` 和跨线程
+`DestroyWindow()` 的既有行为不变。
+
+**注意**：与第 5 节共用 wineserver 产物和版本绑定，装完或升级后需要完全退出
+企业微信并重启它的 wineserver 才会生效；已有残留窗口会随企业微信重启消失。
+
+## 五份产物的落地路径
 
 ```
 /usr/lib/wine-fix/winex11-xim-spot.so
 /usr/lib/wine-fix/imm32-no-ime-ui-window.dll
 /usr/lib/wine-fix/explorer-systray-foreground.exe
-/usr/lib/wine-fix/wine-version          # 形如 wine-11.22
+/usr/lib/wine-fix/kernelbase-wecom-meet-sandbox.dll
+/usr/lib/wine-fix/wineserver-terminate-process-null
+/usr/lib/wine-fix/wine-version          # 形如 wine-11.23
 ```
 
 `wine-fix-run` 在运行时把它们挂到真实路径上，见 [README.md](README.md)。

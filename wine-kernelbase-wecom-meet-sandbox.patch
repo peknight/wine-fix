@@ -1,0 +1,83 @@
+From: Peknight <JKpeknight@gmail.com>
+Subject: [PATCH] kernelbase: disable GPU sandbox for the WeCom meeting host
+
+WeCom's embedded WeMeet host is launched with
+
+  wwmapp.exe --module=...\wemeet.dll ...
+
+Its CEF 107 GPU process cannot start under Wine with the sandbox enabled:
+every launch exits with error_code=43 and Chromium retries about 12 times
+per second.  The retry storm keeps the meeting host above 60% CPU and
+causes audible packet gaps and crackle during the meeting.
+
+The main WeCom CEF process already passes --disable-gpu-sandbox.  Append the
+same switch while kernelbase creates the meeting host, before its command
+line is copied into RTL_USER_PROCESS_PARAMETERS.  Matching both the module
+switch and wemeet.dll keeps the workaround scoped to this one process.
+
+diff --git a/dlls/kernelbase/process.c b/dlls/kernelbase/process.c
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -135,6 +135,32 @@
+ }
+ 
+ 
++/* WeCom's meeting host cannot start its CEF GPU process with the sandbox
++ * enabled under Wine.  Add the switch at process creation so the child sees
++ * it as part of its own command line, before CEF builds its GPU sandbox policy. */
++static WCHAR *patch_wecom_meeting_cmdline( const WCHAR *cmdline )
++{
++    static const WCHAR module_switch[] = L"--module=";
++    static const WCHAR meeting_module[] = L"wemeet.dll";
++    static const WCHAR sandbox_switch[] = L"--disable-gpu-sandbox";
++    static const WCHAR appended[] = L" --disable-gpu-sandbox";
++    WCHAR *ret;
++    SIZE_T len;
++
++    if (!cmdline || !wcsstr( cmdline, module_switch ) ||
++        !wcsstr( cmdline, meeting_module ) || wcsstr( cmdline, sandbox_switch ))
++        return NULL;
++
++    len = lstrlenW( cmdline );
++    if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0,
++                                 (len + ARRAY_SIZE(appended)) * sizeof(WCHAR) )))
++        return NULL;
++    memcpy( ret, cmdline, len * sizeof(WCHAR) );
++    memcpy( ret + len, appended, sizeof(appended) );
++    return ret;
++}
++
++
+ /***********************************************************************
+  *           create_process_params
+  */
+@@ -144,9 +170,13 @@
+ {
+     RTL_USER_PROCESS_PARAMETERS *params;
+     UNICODE_STRING imageW, curdirW, cmdlineW, titleW, desktopW, runtimeW, newdirW;
++    WCHAR *patched_cmdline;
+     WCHAR imagepath[MAX_PATH];
+     WCHAR *envW = env;
+ 
++    patched_cmdline = patch_wecom_meeting_cmdline( cmdline );
++    if (patched_cmdline) cmdline = patched_cmdline;
++
+     if (!GetLongPathNameW( filename, imagepath, MAX_PATH )) lstrcpynW( imagepath, filename, MAX_PATH );
+     if (!GetFullPathNameW( imagepath, MAX_PATH, imagepath, NULL )) lstrcpynW( imagepath, filename, MAX_PATH );
+ 
+@@ -183,6 +213,7 @@
+     {
+         RtlFreeUnicodeString( &newdirW );
+         if (envW != env) RtlFreeHeap( GetProcessHeap(), 0, envW );
++        if (patched_cmdline) RtlFreeHeap( GetProcessHeap(), 0, patched_cmdline );
+         return NULL;
+     }
+     RtlFreeUnicodeString( &newdirW );
+@@ -231,6 +262,7 @@
+     params->wShowWindow     = startup->wShowWindow;
+ 
+     if (envW != env) RtlFreeHeap( GetProcessHeap(), 0, envW );
++    if (patched_cmdline) RtlFreeHeap( GetProcessHeap(), 0, patched_cmdline );
+     return params;
+ }
+ 

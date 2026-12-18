@@ -8,7 +8,7 @@ wf_message() {
 	printf 'wine-fix: %s\n' "$*" >&2
 }
 
-# 补丁产物是按哪个 wine 版本编的，形如 "wine-11.22"
+# 补丁产物是按哪个 wine 版本编的，形如 "wine-11.23"
 wf_stamp_version() {
 	local file="${WINE_FIX_LIBDIR}/wine-version"
 
@@ -21,7 +21,9 @@ wf_wine_version() {
 }
 
 # winex11 是 unix 库，ABI 与版本绑定，只有版本完全一致才敢挂。imm32 和
-# explorer 是 PE 镜像，跨小版本一般可用，不在这里拦。
+# explorer 是 PE 镜像，跨小版本一般可用，不在这里拦。kernelbase 虽然也是
+# PE 镜像，但它是所有 32 位进程的地基，同样只按完全一致的版本挂。
+# wineserver 与客户端共用 server protocol，同样要求版本完全一致。
 wf_version_matches() {
 	local stamp version
 
@@ -31,6 +33,7 @@ wf_version_matches() {
 }
 
 # wine 的库目录：unix 库在 <dir>/x86_64-unix，PE 库在 <dir>/x86_64-windows
+# 和 <dir>/i386-windows
 wf_find_lib_dir() {
 	local dir
 
@@ -46,6 +49,24 @@ wf_find_lib_dir() {
 	dir=$(cd "$(dirname "${WINE_FIX_WINE}")/../lib/wine" 2>/dev/null && pwd) || return 1
 	if [[ -f "${dir}/x86_64-unix/ntdll.so" ]]; then
 		printf '%s\n' "${dir}"
+		return 0
+	fi
+	return 1
+}
+
+# 与 WINE_FIX_WINE 配套的 wineserver。正常发行版布局下就在 wine 同目录；
+# 找不到时退回 /usr/bin/wineserver。
+wf_find_wineserver() {
+	local candidate
+
+	candidate="$(dirname "${WINE_FIX_WINE}")/wineserver"
+
+	if [[ -f ${candidate} ]]; then
+		printf '%s\n' "${candidate}"
+		return 0
+	fi
+	if [[ -f /usr/bin/wineserver ]]; then
+		printf '%s\n' /usr/bin/wineserver
 		return 0
 	fi
 	return 1
@@ -123,5 +144,28 @@ wf_collect_mounts() {
 		if [[ -f ${target} ]]; then
 			printf '%s\t%s\n' "${WINE_FIX_LIBDIR}/explorer-systray-foreground.exe" "${target}"
 		fi
+	fi
+
+	# 32 位进程的地基，按 wine 版本编的，跟 winex11 一样只在版本完全一致时挂。
+	# 两个目标都是 32 位副本：库目录里的 i386-windows，和 prefix 里 wow64 的
+	# syswow64。system32 那份是 64 位，盖上去会把整个 prefix 弄坏。
+	if ! wf_disabled kernelbase && wf_version_matches &&
+		[[ -f "${WINE_FIX_LIBDIR}/kernelbase-wecom-meet-sandbox.dll" ]]; then
+		target="${lib_dir}/i386-windows/kernelbase.dll"
+		if [[ -f ${target} ]]; then
+			printf '%s\t%s\n' "${WINE_FIX_LIBDIR}/kernelbase-wecom-meet-sandbox.dll" "${target}"
+		fi
+		target="${prefix}/drive_c/windows/syswow64/kernelbase.dll"
+		if [[ -f ${target} ]]; then
+			printf '%s\t%s\n' "${WINE_FIX_LIBDIR}/kernelbase-wecom-meet-sandbox.dll" "${target}"
+		fi
+	fi
+
+	# wineserver 与客户端共用 server protocol，按 wine 版本编的，只在版本
+	# 完全一致时挂。wine 启动时会优先执行同目录下的 wineserver。
+	if ! wf_disabled wineserver && wf_version_matches &&
+		[[ -f "${WINE_FIX_LIBDIR}/wineserver-terminate-process-null" ]] &&
+		target=$(wf_find_wineserver); then
+		printf '%s\t%s\n' "${WINE_FIX_LIBDIR}/wineserver-terminate-process-null" "${target}"
 	fi
 }

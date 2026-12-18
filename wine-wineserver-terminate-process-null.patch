@@ -1,0 +1,30 @@
+From: Peknight <JKpeknight@gmail.com>
+Subject: [PATCH] server: handle current thread disappearing during process termination
+
+Terminating a process can close its last job handle with
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.  terminate_job() then kills every process
+in the job, including the thread that is handling the TerminateProcess request,
+and kill_thread() clears the global current pointer.  req_terminate_process()
+still dereferences current after terminate_process() returns, crashing
+wineserver with a NULL pointer dereference.
+
+Check current before accessing it.  call_req_handler() already handles a NULL
+current pointer, so the request can complete normally.
+
+diff --git a/server/process.c b/server/process.c
+--- a/server/process.c
++++ b/server/process.c
+@@ -1474,8 +1474,11 @@ DECL_HANDLER(terminate_process)
+     }
+ 
+     terminate_process( process, current, exit_code );
+-    reply->self = (current->process == process);
+-    if (reply->self) reply->exit_code = current->exit_code;
++    if (current)
++    {
++        reply->self = (current->process == process);
++        if (reply->self) reply->exit_code = current->exit_code;
++    }
+     release_object( process );
+ }
+ 

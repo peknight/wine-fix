@@ -4,13 +4,17 @@
 `/usr/lib/wine` 和用户的 `WINEPREFIX` 都不会被改写，也不需要自己编译整份
 wine。
 
-目前包含三处修复，细节见 [PATCHES.md](PATCHES.md)：
+目前包含六处修复（五份产物，其中 wineserver 内含两处），细节见
+[PATCHES.md](PATCHES.md)：
 
 | 补丁 | 治的现象 |
 |------|----------|
 | `winex11-xim-spot` | 中文能打，但输入法候选框贴在窗口左下角，不跟随光标 |
 | `imm32-no-ime-ui-window` | Chromium/Electron 已经内联画了组字串，Wine 又在窗口左下角多画一份 |
 | `explorer-systray-foreground` | 托盘图标右键没反应，或者右键菜单弹不出来 |
+| `kernelbase-wecom-meet-sandbox` | 企业微信会议持续电流声（GPU 子进程沙箱起不来，CPU 被重试占满） |
+| `wineserver-terminate-process-null` | 企业微信进程退出时 wineserver 空指针崩溃，整个 prefix 卡死 |
+| `wineserver-destroy-owned-windows` | 企业微信 @ 候选框关闭后白边残留（跨线程 owned 窗口未随 owner 销毁） |
 
 ## 用法
 
@@ -49,6 +53,8 @@ bwrap --dev-bind / / \
     --ro-bind winex11-xim-spot.so  <wine>/x86_64-unix/winex11.so \
     --ro-bind imm32-...dll         <wine>/x86_64-windows/imm32.dll \
     --ro-bind imm32-...dll         <prefix>/drive_c/windows/system32/imm32.dll \
+    --ro-bind kernelbase-...dll    <wine>/i386-windows/kernelbase.dll \
+    --ro-bind wineserver-...       /usr/bin/wineserver \
     wine ...
 ```
 
@@ -59,17 +65,18 @@ bwrap --dev-bind / / \
 
 ## 版本绑定
 
-`winex11` 是 unix 库，ABI 与 wine 版本绑定，所以包里的产物是按某个具体
-wine 版本编的，`/usr/lib/wine-fix/wine-version` 记着这个版本。运行时
-`wine-fix-run` 拿 `wine --version` 跟它比对，不一致就不挂 `winex11`（`imm32`
-和 `explorer` 是 PE 镜像，照挂）；`bwrap` 不可用、或者一份都挂不上时，打一行
-原因，然后**退回原版 wine**。功能不会坏，只是补丁不生效（候选框回到左下角
-之类）。
+`winex11` 是 unix 库，ABI 与 wine 版本绑定；`kernelbase` 虽然也是 PE 镜像，
+但它是所有 32 位进程的地基，同样只按完全一致的版本挂；`wineserver` 与客户端
+共用 server protocol，也要求版本完全一致。所以包里的产物是按某个具体 wine
+版本编的，`/usr/lib/wine-fix/wine-version` 记着这个版本。运行时
+`wine-fix-run` 拿 `wine --version` 跟它比对，不一致就不挂这三项（`imm32`
+和 `explorer` 照挂）；`bwrap` 不可用、或者一份都挂不上时，打一行原因，然后
+**退回原版 wine**。功能不会坏，只是补丁不生效（候选框回到左下角之类）。
 
 所以 wine 升版后要先重编产物：
 
 ```bash
-./build.sh                     # 需要 wine-11.22.tar.xz，或用 WINE_TARBALL_URL 指镜像
+./build.sh                     # 需要 wine-11.23.tar.xz，或用 WINE_TARBALL_URL 指镜像
 ```
 
 然后把 PKGBUILD 里的 `pkgver` 和 `sha256sums` 一起改掉。
@@ -79,7 +86,7 @@ wine 版本编的，`/usr/lib/wine-fix/wine-version` 记着这个版本。运行
 | 变量 | 作用 |
 |------|------|
 | `WINE_FIX_WINE` | 要包装的 wine，默认 `/usr/bin/wine` |
-| `WINE_FIX_DISABLE` | 逗号分隔，跳过某项：`winex11`、`imm32`、`explorer` |
+| `WINE_FIX_DISABLE` | 逗号分隔，跳过某项：`winex11`、`imm32`、`explorer`、`kernelbase`、`wineserver` |
 | `WINEPREFIX` | 照旧；用来定位 prefix 里被复制的那份 dll |
 
 ## 边界

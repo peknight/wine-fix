@@ -24,7 +24,7 @@ main() {
 	if [[ -n ${stamp} && ${version} == "${stamp}" ]]; then
 		printf '版本匹配:         是\n'
 	else
-		printf '版本匹配:         否，winex11 补丁不启用（PE 补丁照挂）\n'
+		printf '版本匹配:         否，winex11、kernelbase 和 wineserver 补丁不启用（imm32、explorer 照挂）\n'
 	fi
 
 	if lib_dir=$(wf_find_lib_dir); then

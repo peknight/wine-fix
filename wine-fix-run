@@ -4,13 +4,14 @@
 #
 #   wine-fix-run <wine 参数...>     参数和退出码原样透传
 #
-# 补丁产物按 wine 版本编译。winex11 是 unix 库、ABI 与版本绑定，版本对不上就
-# 不挂它（PE 的两份照挂）；bwrap 不可用或没有可挂的文件时退回原版 wine：功能
-# 本身仍然可用，只是补丁不生效。
+# 补丁产物按 wine 版本编译。winex11 是 unix 库、kernelbase 是 32 位进程的地基、
+# wineserver 与客户端共用 server protocol，这三项版本对不上就不挂（imm32、
+# explorer 两份照挂）；bwrap 不可用或没有可挂的文件时退回原版 wine：功能本身
+# 仍然可用，只是补丁不生效。
 #
 # 环境变量:
 #   WINE_FIX_WINE     要包装的 wine，默认 /usr/bin/wine
-#   WINE_FIX_DISABLE  逗号分隔，可跳过某项: winex11, imm32, explorer
+#   WINE_FIX_DISABLE  逗号分隔，可跳过某项: winex11, imm32, explorer, kernelbase, wineserver
 #   WINEPREFIX        照旧；用来定位 prefix 里被复制的那份 dll
 set -euo pipefail
 
@@ -34,7 +35,7 @@ main() {
 
 	if ! wf_version_matches; then
 		wf_message "系统 wine 是 $(wf_wine_version || echo 未知)、补丁按" \
-			"$(wf_stamp_version || echo 未知) 编的，winex11 补丁不启用"
+			"$(wf_stamp_version || echo 未知) 编的，winex11、kernelbase 和 wineserver 补丁不启用"
 	fi
 
 	lib_dir=$(wf_find_lib_dir) || fallback '找不到 wine 的库目录' "$@"
